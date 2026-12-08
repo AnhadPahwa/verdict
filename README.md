@@ -2,7 +2,7 @@
 
 Rust serving platform for a from-scratch, calibrated decision model, built and measured in stages to explore system design trade-offs.
 
-> **Status:** M1 complete: Rust gateway forwarding to a fake worker, with a measured baseline. Next: M2 (response cache).
+> **Status:** M1 complete: Rust gateway forwarding to a fake worker, with a measured baseline. Next: decision model v0, a fine-tuned PyTorch model served behind `/decide`.
 
 ## What it is
 
@@ -16,7 +16,7 @@ Most language models generate text. This one makes **decisions**: you send some 
 The project has two halves:
 
 1. **The serving system** — a Rust gateway in front of a pool of inference workers, with caching, load balancing, health checks, rate limiting and dynamic batching. Built first against fake workers, then deployed to the cloud.
-2. **The model** — a small transformer trained from scratch in Python, pretrained on next-token prediction and then given a decision head that outputs calibrated probabilities. Served from Rust via [`candle`](https://github.com/huggingface/candle) behind the same contract the fake workers use.
+2. **The model** — a cross-encoder that scores each `(input, option)` pair and turns the scores into calibrated probabilities. Version 0 fine-tunes a small pretrained encoder in PyTorch and is served by a Python worker behind the same contract the fake workers use. A model trained from scratch replaces it later, behind the same contract; a Rust ([`candle`](https://github.com/huggingface/candle)) worker is a possible later step.
 
 Every design decision is measured. The [design doc](docs/DESIGN.md) records what was built, which alternatives were rejected, and the numbers behind each choice.
 
@@ -41,7 +41,8 @@ Workers are interchangeable behind the `/decide` contract:
 | Stage | Worker implementation |
 | --- | --- |
 | Now | Fake worker — simulates single-pass latency that scales with input length and option count |
-| Later | Real model — from-scratch transformer with a decision head, served via `candle` |
+| Next | Decision model v0 — MiniLM-L6 cross-encoder fine-tuned in PyTorch, served by a Python worker |
+| Later | From-scratch transformer with a decision head, behind the same contract |
 
 ## The `/decide` contract (v1)
 
@@ -174,16 +175,29 @@ Every error response has the body `{"error": "<human-readable message>"}`.
 - [ ] **M6** Dynamic batching
 - [ ] Design doc v1
 
+### Decision model v0 (next)
+A pretrained encoder (MiniLM-L6) fine-tuned as a cross-encoder in PyTorch: each `(input, option)` pair gets a score, and scores are normalised into probabilities across the declared options.
+- [ ] Base model and data: AG News reshaped into `(article, topic, label)` pairs
+- [ ] Fine-tuning loop in PyTorch
+- [ ] Offline evaluation: held-out accuracy against a trivial baseline
+- [ ] Calibration: reliability diagram, expected calibration error, temperature scaling
+- [ ] Python worker behind `/decide`; all contract tests passing
+- [ ] M1 benchmark re-run: fake worker vs real model through the same gateway
+- [ ] Add question–passage relevance data (Yes/No) and retrain
+
+Known v0 limitation: `score` questions without `labels` give the model no text to score.
+
 ### Phase 3 — Cloud
 - [ ] **M7** Single-VM deployment
 - [ ] **M8** Gateway and workers split across machines
 - [ ] Design doc v2
 
-### Phase 4–5 — The model
+### Phase 4–5 — The from-scratch model
 - [ ] Pretrain a tiny transformer
 - [ ] Decision head and fine-tuning on Choice / Yes-No / Score data
-- [ ] Calibration (reliability diagram, expected calibration error, temperature scaling)
-- [ ] Serve via `candle` behind `/decide`; re-run all benchmarks
+- [ ] Calibration, compared with v0
+- [ ] Replace v0 behind `/decide`; re-run all benchmarks
+- [ ] Optional: Rust worker via `candle`
 
 ## Results
 
@@ -225,20 +239,20 @@ CLAUDE.md       Rules for Claude Code in this repo
 gateway/        Rust gateway: routing, cache, rate limiting, batching
 worker-fake/    Rust fake worker implementing /decide
 bench/          Contract tests, load-test scripts and results
+training/       Python: data preparation, fine-tuning, evaluation, calibration
 docs/           Design doc and diagrams
 ```
 
 Added when the relevant milestone starts:
 
 ```
-worker-model/   Rust worker serving the trained model via candle (Phase 5)
-training/       Python: pretraining, decision head, calibration (Phase 4)
+worker-model/   Python worker serving the trained model behind /decide (v0)
 ```
 
 ## Tech stack
 
-- **Rust** — gateway and inference workers (`tokio`, `axum`, `candle`)
-- **Python** — model training (PyTorch)
+- **Rust** — gateway and fake worker (`tokio`, `axum`)
+- **Python** — model training and serving (PyTorch, Hugging Face `transformers` and `datasets`)
 - **Docker Compose** — local multi-service setup
 - **AWS** — cloud deployment
 
