@@ -32,7 +32,7 @@ def load_pairs():
     return (train_pairs, val_pairs)
 
 if __name__ == "__main__":
-    (train_pairs, val_pairs) = load_pairs()
+    train_pairs, val_pairs = load_pairs()
     print(len(train_pairs), len(val_pairs))
     print(sum(label for _, _, label in train_pairs) / len(train_pairs))
     print(train_pairs[:4])
