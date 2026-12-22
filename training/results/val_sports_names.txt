@@ -1,0 +1,55 @@
+== Sports as 'Sports' ==
+accuracy: 85.60%
+                          internatio      Sports  economy an  science an
+international news               194           5          39          18
+Sports                             0         252           4           6
+economy and finance                5           1         216          24
+science and technology             2           2          38         194
+
+== Sports as 'athletics and games' ==
+accuracy: 67.10%
+                          internatio  athletics   economy an  science an
+international news               196           0          40          20
+athletics and games                6          62          27         167
+economy and finance                5           0         217          24
+science and technology             2           0          38         196
+
+== Sports as 'athletics' ==
+accuracy: 64.90%
+                          internatio   athletics  economy an  science an
+international news               196           0          40          20
+athletics                          6          40          27         189
+economy and finance                5           0         217          24
+science and technology             2           0          38         196
+
+== Sports as 'athletic' ==
+accuracy: 77.00%
+                          internatio    athletic  economy an  science an
+international news               196           0          40          20
+athletic                           5         161          21          75
+economy and finance                5           0         217          24
+science and technology             2           0          38         196
+
+== Sports as 'football' ==
+accuracy: 82.10%
+                          internatio    football  economy an  science an
+international news               195           4          39          18
+football                           2         213          11          36
+economy and finance                5           0         217          24
+science and technology             2           0          38         196
+
+== Sports as 'teams, players and matches' ==
+accuracy: 64.40%
+                              internatio  teams, pla  economy an  science an
+international news                   195           1          40          20
+teams, players and matches             5          36          28         193
+economy and finance                    5           0         217          24
+science and technology                 2           0          38         196
+
+== Sports as 'games and tournaments' ==
+accuracy: 65.70%
+                          internatio  games and   economy an  science an
+international news               196           0          40          20
+games and tournaments              3          48          28         183
+economy and finance                5           0         217          24
+science and technology             2           0          38         196

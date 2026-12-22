@@ -42,6 +42,17 @@ def load_test_articles():
         articles.append((clean_text(row["text"]), row["label"]))
     return articles
 
+def load_val_articles():
+    ds = load_dataset("fancyzhx/ag_news")
+    assert ds["train"].features["label"].names == ['World', 'Sports', 'Business', 'Sci/Tech']
+    val_articles = ds["train"].shuffle(seed=42).select(range(9_000, 10_000))
+    assert len(val_articles) == 1000
+    
+    articles = []
+    for row in val_articles:
+        articles.append((clean_text(row["text"]), row["label"]))
+    return articles
+
 
 if __name__ == "__main__":
     train_pairs, val_pairs = load_pairs()
