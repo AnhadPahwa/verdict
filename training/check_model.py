@@ -2,7 +2,7 @@ import torch
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 from data import load_pairs
 
-MODEL = "nreimers/MiniLM-L6-H384-uncased"
+MODEL = "checkpoints/v0"
 tokenizer = AutoTokenizer.from_pretrained(MODEL)
 model = AutoModelForSequenceClassification.from_pretrained(MODEL, num_labels=1)
 model.eval()

@@ -3,3 +3,4 @@ graphify-out/
 .env
 .DS_Store
 *.ipynb
+checkpoints/
