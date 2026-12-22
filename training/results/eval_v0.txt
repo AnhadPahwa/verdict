@@ -1,0 +1,14 @@
+== original options ==
+accuracy: 88.50%
+                 World      Sports    Business    Sci/Tech
+World             1706          61          93          40
+Sports              43        1834          15           8
+Business           118          14        1592         176
+Sci/Tech            98          13         195        1594
+== renamed options ==
+accuracy: 67.04%
+                          internatio  athletics   economy an  science an
+international news              1491          10         258         141
+athletics and games               32         410         215        1243
+economy and finance               25           0        1637         238
+science and technology            30           0         313        1557
