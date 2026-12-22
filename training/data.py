@@ -31,6 +31,18 @@ def load_pairs():
         val_pairs.extend(make_pairs(text, row["label"], labels))
     return (train_pairs, val_pairs)
 
+def load_test_articles():
+    ds = load_dataset("fancyzhx/ag_news")
+    assert ds["test"].features["label"].names == ['World', 'Sports', 'Business', 'Sci/Tech']
+    test_articles = ds["test"]
+    assert len(test_articles) == 7600
+
+    articles = []
+    for row in test_articles:
+        articles.append((clean_text(row["text"]), row["label"]))
+    return articles
+
+
 if __name__ == "__main__":
     train_pairs, val_pairs = load_pairs()
     print(len(train_pairs), len(val_pairs))
