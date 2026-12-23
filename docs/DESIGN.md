@@ -111,3 +111,65 @@ Tests: a worker that accepts the connection and never answers (`nc -l`) returns 
 - The baseline for later milestones is about 30 ms p50 and 4,200 req/s through the gateway at 128 clients for `choice_short`.
 - The load generator shares the laptop's CPUs with the servers, so these numbers are a lower bound on what the gateway and worker could do alone.
 - `ErrorBody` is duplicated in the worker and the gateway. Shared types could move to a common crate when there is more to share.
+
+## 4. Decision model v0: training and evaluation
+
+**Context:** The fake worker's probabilities are deterministic but unrelated to the input's meaning. v0 is the first real model behind `/decide`: a pretrained encoder fine-tuned in PyTorch. Because the contract lets callers declare any options, the model has to score options it may never have seen.
+
+**Decision (architecture):** A cross-encoder that scores each `(input, option)` pair with one logit. Softmax then turns the logits into probabilities across options. This fits the current `/decide` contract because the option text is part of the model's input, so the model can score any set of options handed to it.
+
+**Alternatives (architecture):** 
+- A fixed 4-label classifier. This was rejected as it is fixed onto its four given labels, which would break `/decide` because callers declare their own options, and a fixed classifier can only answer its four. 
+- A bi-encoder which turns the input and each option into vectors separately and compares them. This option is cheaper at scale, since each option's vector can be computed once and reused while serving, but it is usually less accurate since the input and option never "see" each other. 
+
+**Decision (base model):** `nreimers/MiniLM-L6-H384-uncased` model with ~22M parameters was used, since it is a good balance of accuracy and speed for training and serving. It is also a common base for compact sentence and search models.
+
+**Alternatives (base model):**
+- `prajjwal1/bert-mini`. ~11M parameters, so it is faster to train but less accurate.
+- `distilbert-base-uncased`. ~66M parameters, so it is more accurate, but about 3x slower to train and serve than MiniLM.
+
+**Consequence (base model):** Since the model is "uncased", the options are case-insensitive, meaning "Sports" and "sports" mean the exact same thing to the model.
+
+**Decision (data):** A shuffled (`seed=42`) sample of 10,000 training articles from the 120,000-article `fancyzhx/ag_news` set. This sample size was chosen because it is small enough to iterate on quickly. 9,000 articles were used for training and 1,000 for validation. The 7,600-article test split was untouched during training and was used only for final evaluation. Each article became four pairs, one for each topic: one positive (its true topic) and three negatives, so 25% of pairs are positive. That gives 36,000 training pairs and 4,000 validation pairs. Text was cleaned using `clean_text(article)` which replaced backslashes with spaces and `#39;` with an apostrophe.
+
+**Decision (training):** Binary cross-entropy on logits, `AdamW` with a learning rate of 3e-5, batch size 32 and a maximum length of 128 tokens. The learning rate is in the range typical for fine-tuning (2e-5 to 5e-5), since larger steps risk overwriting what the model learned in pretraining. Training ran for one epoch on an Apple Silicon GPU (MPS). Before the full run, the model was trained repeatedly on a single batch to confirm the setup could learn at all, resuling in the loss falling from 0.692 to 0.092 in 50 steps.
+
+**Evidence (training):** Validation loss fell from 0.691 before training to 0.145 after one epoch. The average training loss over the epoch was 0.274 (it is higher than validation loss because it includes the early batches, before the model had learned anything). The epoch took 599 s (0.53 s per step). Results are in `training/results/`. 
+
+**Evidence (test set):** 88.50% accuracy on the 7,600-article test split, against a 25% baseline (random guessing, or always predicting one topic, since the test set is balanced). For context, published results for fully fine-tuned BERT-sized models on AG News are around 94–95%, with the full 120,000 articles, larger models and more epochs.
+
+| Topic | Accuracy |
+| --- | ---: |
+| Sports | 96.5% |
+| World | 89.8% |
+| Sci/Tech | 83.9% |
+| Business | 83.8% |
+
+The main confusion is between Business and Sci/Tech (371 of the 874 errors), which overlap in the data, eg: articles about technology companies' earnings.
+
+**Evidence (renamed options):** With the four labels reworded (World → "international news", Sports → "athletics and games", Business → "economy and finance", Sci/Tech → "science and technology"), test accuracy fell to 67.04%. Almost all of the drop came from Sports, which fell from 96.5% to 21.6%; 1,243 of the 1,900 Sports articles were predicted as "science and technology". "economy and finance" scored higher than "Business" (86.2%).
+
+To see whether a different wording would work, Sports label alternatives were compared on the 1,000 validation articles (other labels fixed as above). The failed renaming scored 23.7% on validation against 21.6% on test, so validation was a reliable stand-in.
+
+| Sports label | Sports accuracy (of 262) |
+| --- | ---: |
+| "Sports" (trained label) | 96.2% |
+| "football" | 81.3% |
+| "athletic" | 61.5% |
+| "athletics and games" | 23.7% |
+| "games and tournaments" | 18.3% |
+| "athletics" | 15.3% |
+| "teams, players and matches" | 13.7% |
+
+**Consequences:**
+- Accuracy depends heavily on how the options are worded, for some topics more than others: Sports fell from 96.2% to between 13.7% and 81.3% depending on its label, while "economy and finance" scored higher than "Business". This suggests the model learned the trained label strings more than their meaning. A possible fix is to train with several phrasings per topic and evaluate on phrasings held out from training.
+- The hypothesis that the word "games" caused the Sports failure was tested and rejected: "teams, players and matches" (13.7%) scored lower than "games and tournaments" (18.3%), the label that kept "games".
+- When the Sports label is weak, most misclassified Sports articles go to "science and technology" rather than spreading across the other topics. The cause is unknown.
+
+**Limitations:**
+- Only one epoch was tried.
+- Training took place with the same four labels for every article.
+- Results come from a single training run. A different random seed (different shuffling and a different starting output layer) could change accuracy, and with one run the size of that variation is unknown.
+- Training used 9,000 of the 120,000 available articles, which is part of why accuracy is below published results for the full dataset.
+
+**Method:** Label alternatives were compared on the validation set only. The test set was used once, for the original and renamed labels, so that no choice was tuned on it.
