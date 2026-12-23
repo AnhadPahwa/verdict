@@ -9,18 +9,22 @@ import matplotlib.pyplot as plt
 from data import load_val_articles, load_test_articles
 from eval_choice import model, score_articles
 
-OPTIONS = ["World", "Sports", "Business", "Sci/Tech"]
+OPTIONS = {
+    "original": ["World", "Sports", "Business", "Sci/Tech"],
+    "renamed":  ["international news", "athletics and games",
+               "economy and finance", "science and technology"],
+}
 CHECKPOINT_NAME = "v0"
 
 BLUE, ORANGE = "#257de0", "#f47230"
 TEXT, MUTED, GRID = "#1f1f1f", "#6b6b6b", "#e7e7e7"
 MIN_COUNT = 10
 
-def get_logits(split, articles):
-    path = f"results/{split}_logits_{CHECKPOINT_NAME}.pt"
+def get_logits(split, articles, tag):
+    path = f"results/{split}_logits_{tag}_{CHECKPOINT_NAME}.pt"
     if os.path.exists(path):
         return torch.load(path)
-    logits = score_articles(model, articles, OPTIONS)
+    logits = score_articles(model, articles, OPTIONS[tag])
     torch.save(logits, path)
     return logits
 
@@ -101,8 +105,8 @@ if __name__ == "__main__":
     val_articles = load_val_articles()
     test_articles = load_test_articles()
 
-    val_logits = get_logits("val", val_articles)
-    test_logits = get_logits("test", test_articles)
+    val_logits = get_logits("val", val_articles, "original")
+    test_logits = get_logits("test", test_articles, "original")
     val_labels = labels_of(val_articles)
     test_labels = labels_of(test_articles)
 
@@ -132,3 +136,23 @@ if __name__ == "__main__":
 
     with open(f"checkpoints/{CHECKPOINT_NAME}/calibration.json", "w") as f:
         json.dump({"temperature": round(T, 2)}, f)
+
+    # --- renamed labels: does calibration transfer? ---
+    val_r  = get_logits("val", val_articles, "renamed")
+    test_r = get_logits("test", test_articles, "renamed")
+
+    accuracy_r = (test_r.argmax(dim=1) == test_labels).float().mean().item()
+    print(f"renamed test accuracy at T=1: {accuracy_r:.2%}")
+
+    print("\n== renamed, T = 1 ==")
+    ece_r1 = calibration_report(test_r, test_labels, 1)
+
+    print(f"\n== renamed, T = {T:.2f} (fitted on original labels) ==")
+    ece_rT = calibration_report(test_r, test_labels, T)
+
+    T_r = fit_temperature(val_r, val_labels)
+    print(f"\nrenamed T (fitted on renamed validation): {T_r:.2f}")
+    print(f"\n== renamed, T = {T_r:.2f} ==")
+    ece_rTr = calibration_report(test_r, test_labels, T_r)
+
+    print(f"\nrenamed ECE: {ece_r1:.4f} -> {ece_rT:.4f} (original T) -> {ece_rTr:.4f} (refit T)")
