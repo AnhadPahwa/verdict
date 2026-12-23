@@ -2,7 +2,7 @@
 
 Rust serving platform for a from-scratch, calibrated decision model, built and measured in stages to explore system design trade-offs.
 
-> **Status:** M1 complete: Rust gateway forwarding to a fake worker, with a measured baseline. Next: decision model v0, a fine-tuned PyTorch model served behind `/decide`.
+> **Status:** M1 complete (Rust gateway + fake worker, benchmarked). Decision model v0 trained, evaluated and calibrated: 88.5% test accuracy on AG News, calibration error cut from 0.065 to 0.022. Next: the Python worker that serves v0 behind `/decide`.
 
 ## What it is
 
@@ -41,7 +41,7 @@ Workers are interchangeable behind the `/decide` contract:
 | Stage | Worker implementation |
 | --- | --- |
 | Now | Fake worker — simulates single-pass latency that scales with input length and option count |
-| Next | Decision model v0 — MiniLM-L6 cross-encoder fine-tuned in PyTorch, served by a Python worker |
+| Next | Decision model v0 — MiniLM-L6 cross-encoder fine-tuned in PyTorch (trained and calibrated), served by a Python worker |
 | Later | From-scratch transformer with a decision head, behind the same contract |
 
 ## The `/decide` contract (v1)
@@ -170,22 +170,27 @@ Every error response has the body `{"error": "<human-readable message>"}`.
 - [x] **M1** Gateway forwards to one fake worker; baseline throughput and p50/p99 latency
 - [ ] **M2** Response cache with expiry
 - [ ] **M3** Three workers, round-robin load balancing, health checks
-- [ ] **M4** Token-bucket rate limiter
-- [ ] **M5** Containerised with Docker Compose
-- [ ] **M6** Dynamic batching
+- [ ] **M4** Dynamic batching
+- [ ] **M5** Token-bucket rate limiter
+- [ ] **M6** Containerised with Docker Compose
 - [ ] Design doc v1
 
-### Decision model v0 (next)
+M2 onwards resumes once v0 is served behind `/decide`.
+
+### Decision model v0 (in progress)
 A pretrained encoder (MiniLM-L6) fine-tuned as a cross-encoder in PyTorch: each `(input, option)` pair gets a score, and scores are normalised into probabilities across the declared options.
-- [ ] Base model and data: AG News reshaped into `(article, topic, label)` pairs
-- [ ] Fine-tuning loop in PyTorch
-- [ ] Offline evaluation: held-out accuracy against a trivial baseline
-- [ ] Calibration: reliability diagram, expected calibration error, temperature scaling
+- [x] Base model and data: AG News reshaped into `(article, topic, label)` pairs
+- [x] Fine-tuning loop in PyTorch
+- [x] Offline evaluation: held-out accuracy against a trivial baseline, plus a label-wording study
+- [x] Calibration: reliability diagram, expected calibration error, temperature scaling, and whether it transfers to reworded options
 - [ ] Python worker behind `/decide`; all contract tests passing
 - [ ] M1 benchmark re-run: fake worker vs real model through the same gateway
 - [ ] Add question–passage relevance data (Yes/No) and retrain
 
-Known v0 limitation: `score` questions without `labels` give the model no text to score.
+Known v0 limitations:
+- Accuracy depends heavily on how options are worded: renaming the four labels drops test accuracy from 88.5% to 67.0%.
+- The fitted temperature only helps for the trained wording; for the renamed options it made calibration worse (ECE 0.048 → 0.123). See [DESIGN entry 5](docs/DESIGN.md).
+- `score` questions without `labels` give the model no text to score.
 
 ### Phase 3 — Cloud
 - [ ] **M7** Single-VM deployment
@@ -206,10 +211,12 @@ Filled in as each milestone completes. No numbers appear here until they've been
 | Milestone | Metric | Result |
 | --- | --- | --- |
 | M1 Baseline | Throughput / p50 / p99 | 4,219 req/s, p50 30.1 ms, p99 35.1 ms through the gateway at 128 clients (`choice_short`). Gateway adds 0.3–1.4 ms p50 depending on load (lowest at 1 and 128 clients, highest at 32) and costs <5% throughput vs the worker alone. [Full results](bench/results/m1-20261115-034553/summary.md) |
+| v0 Accuracy | AG News test set (7,600 articles, 4 options) | 88.50% (trivial baseline 25%); 67.04% with reworded options. [Details](docs/DESIGN.md) |
+| v0 Calibration | Expected calibration error, test set | 0.0646 uncalibrated → 0.0224 with temperature scaling (T = 1.6, fitted on validation); accuracy unchanged. [Reliability diagram](training/results/reliability_v0.png) |
 | M2 Cache | p50 at 0% / 50% / 90% hit rate | — |
 | M3 Failure | Error rate and recovery time when a worker dies | — |
-| M4 Rate limiting | p99 for normal traffic under overload | — |
-| M6 Batching | Throughput vs p99 across batch wait times | — |
+| M4 Batching | Throughput vs p99 across batch wait times | — |
+| M5 Rate limiting | p99 for normal traffic under overload | — |
 | M7–M8 Cloud | Local vs single-VM vs multi-machine | — |
 
 ## Running locally
@@ -229,7 +236,21 @@ bash bench/m1.sh                                    # M1 benchmark (~6 min)
 
 Gateway settings: `WORKER_URL` (default `http://127.0.0.1:9001`) and `UPSTREAM_TIMEOUT_MS` (default 700).
 
-A Docker Compose setup arrives with M5.
+### Training and evaluating v0
+
+Requires [`uv`](https://docs.astral.sh/uv/). Uses Apple-silicon GPU (MPS) if available.
+
+```bash
+cd training
+uv sync
+uv run python train.py         # one epoch, ~10 min on an M-series Mac; saves checkpoints/v0
+uv run python eval_choice.py   # test accuracy and confusion matrix
+uv run python calibration.py   # ECE, temperature fit, reliability diagram
+```
+
+Checkpoints are not committed; `train.py` recreates them.
+
+A Docker Compose setup arrives with M6.
 
 ## Repository layout
 
