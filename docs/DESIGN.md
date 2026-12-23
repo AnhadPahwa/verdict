@@ -172,7 +172,7 @@ To see whether a different wording would work, Sports label alternatives were co
 - Results come from a single training run. A different random seed (different shuffling and a different starting output layer) could change accuracy, and with one run the size of that variation is unknown.
 - Training used 9,000 of the 120,000 available articles, which is part of why accuracy is below published results for the full dataset.
 
-**Method:** Label alternatives were compared on the validation set only. The test set was used once, for the original and renamed labels, so that no choice was tuned on it. PS: The test set was later reused in entry 5 for calibration only. T was fitted on validation, and no choice was made from the test results.
+**Method:** Label alternatives were compared on the validation set only. The test set was used once, for the original and renamed labels, so that no choice was tuned on it. **Update:** The test set was later reused in entry 5 for calibration only. T was fitted on validation, and no choice was made from the test results.
 
 ## 5. Calibration of v0
 
@@ -200,12 +200,25 @@ To see whether a different wording would work, Sports label alternatives were co
 - **Before:** the model was overconfident in every bin but one. The top bin held 85% of predictions, and the 0.8–0.9 bin had the largest gap, at 17 points.
 - **After:** ECE fell by about 65%. The top bin is still slightly overconfident, while the 0.4–0.6 range is now slightly underconfident (e.g. 55.1% claimed, 59.0% actual).
 
+**Evidence (does it transfer to other wordings?):** The same test articles were scored with the renamed options from Entry 4 ("international news", "athletics and games", "economy and finance", "science and technology"), chosen before any calibration results were seen. The original T = 1.6 was applied unchanged, and a separate T was fitted on the renamed validation logits.
+
+| Renamed options (accuracy 67.04%) | ECE |
+| --- | ---: |
+| T = 1 | 0.0484 |
+| T = 1.6 (fitted on original labels) | 0.1234 |
+| T = 0.9 (refit on renamed validation) | 0.0405 |
+
+- With harder options, the model lowered its confidence roughly in step with its accuracy: only 1,345 predictions reached the top bin, against 6,485 with the original labels. Uncalibrated ECE was therefore lower than for the original labels, despite accuracy being 21 points lower. Low ECE means the probabilities are honest, not that the answers are right.
+- The renamed probabilities are underconfident at the top (the 0.8–0.9 bin claims 85.0% and gets 93.2%) and overconfident in the low-middle range (the 0.4–0.5 bin claims 45.4% and gets 36.7%). A temperature above 1 lowers confidence further, so T = 1.6 made calibration about 2.5× worse. The refit temperature fell below 1, and even it removed little of the error, because the errors go in opposite directions.
+
 **Consequences:**
-- With the original four labels, predictions above 0.9 are correct 95.3% of the time, so a 0.9 threshold is safe to act on in that setting.
+- With the original four labels, a confidence above 0.9 now means about what it says: those predictions are right 95.3% of the time.
+- The worker applies T = 1.6, because it is the measured improvement for the wording the model was trained on. For any other wording, calibration is unvalidated, and in the one case tested the saved T was harmful.
+- The right temperature depends on the option wording, and in this contract the caller chooses the wording. Making the model robust to wording, e.g. training on varied phrasings of each label, is a training problem for the next model version, not something calibration can fix.
 - T belongs to this checkpoint: retraining means refitting it.
 
 **Limitations:**
-- Calibration was measured only with the original four labels. Entry 4 showed that accuracy depends heavily on wording, so calibration may not hold for options worded differently. This matters because callers choose the wording.
+- Transfer was tested with one alternative wording only. The direction of the effect (a lower T for the renamed options) may not hold for other wordings.
 - Every article had exactly four options. The contract allows up to 32, and calibration at other option counts is untested.
 - ECE can hide bad behaviour in small bins: before scaling, the 0.8–0.9 bin's 17-point gap contributed only 0.008 to the ECE, yet a threshold of 0.8 relies on exactly that range. Per-bin results should be read alongside it.
-- One parameter can't fix errors in opposite directions, which is why the top bin and the middle range are still off in different ways.
+- One parameter can't fix errors in opposite directions. This shows as a small mismatch with the original labels, and as a large one with the renamed options.
