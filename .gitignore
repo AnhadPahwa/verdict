@@ -3,4 +3,7 @@ graphify-out/
 .env
 .DS_Store
 *.ipynb
+__pycache__/
+.venv/
 checkpoints/
+training/results/*.pt

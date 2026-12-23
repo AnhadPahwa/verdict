@@ -172,4 +172,40 @@ To see whether a different wording would work, Sports label alternatives were co
 - Results come from a single training run. A different random seed (different shuffling and a different starting output layer) could change accuracy, and with one run the size of that variation is unknown.
 - Training used 9,000 of the 120,000 available articles, which is part of why accuracy is below published results for the full dataset.
 
-**Method:** Label alternatives were compared on the validation set only. The test set was used once, for the original and renamed labels, so that no choice was tuned on it.
+**Method:** Label alternatives were compared on the validation set only. The test set was used once, for the original and renamed labels, so that no choice was tuned on it. PS: The test set was later reused in entry 5 for calibration only. T was fitted on validation, and no choice was made from the test results.
+
+## 5. Calibration of v0
+
+**Context:** Callers act on the probabilities like "route automatically above 0.9", which only works if 0.9 really means about 90%. v0 was trained per pair with a sigmoid (binary cross-entropy), but the contract's probabilities come from a softmax across options. Training never directly optimised the softmax probabilities, so there was no reason to expect them to be calibrated.
+
+**Decision (measurement):** Confidence is the top softmax probability for each article. Calibration is measured with a reliability diagram and expected calibration error (ECE): predictions are grouped into 10 equal-width confidence bins, and each bin's gap between accuracy and confidence is weighted by its share of predictions. The baseline is the test set at T = 1.
+
+**Decision (temperature scaling):** Divide the logits by a single value, T, before the softmax. Accuracy does not change, because the top option stays the top option. T was fitted on the 1,000 validation articles by grid search (0.5 to 10, step 0.1), minimising cross-entropy, then evaluated on the test set. T is saved in `checkpoints/v0/calibration.json`, alongside the model, for the worker to apply.
+
+**Alternatives:**
+- Ship the raw softmax: simpler, but overconfident.
+- A separate correction per confidence range, e.g. histogram binning or isotonic regression: can fix errors that go in different directions, but has more to fit from only 1,000 validation articles, so it risks overfitting. Temperature scaling was chosen for its simplicity and single parameter.
+
+**Evidence:** The fitted temperature was T = 1.6. Results on the 7,600-article test set:
+
+| | Before (T = 1) | After (T = 1.6) |
+| --- | ---: | ---: |
+| ECE | 0.0646 | 0.0224 |
+| 0.8–0.9 bin: claimed → actual | 85.5% → 68.2% | 85.6% → 83.2% |
+| 0.9–1.0 bin: claimed → actual | 99.2% → 93.5% | 97.4% → 95.3% |
+| Accuracy | 88.50% | 88.50% |
+
+![Reliability diagram](../training/results/reliability_v0.png)
+
+- **Before:** the model was overconfident in every bin but one. The top bin held 85% of predictions, and the 0.8–0.9 bin had the largest gap, at 17 points.
+- **After:** ECE fell by about 65%. The top bin is still slightly overconfident, while the 0.4–0.6 range is now slightly underconfident (e.g. 55.1% claimed, 59.0% actual).
+
+**Consequences:**
+- With the original four labels, predictions above 0.9 are correct 95.3% of the time, so a 0.9 threshold is safe to act on in that setting.
+- T belongs to this checkpoint: retraining means refitting it.
+
+**Limitations:**
+- Calibration was measured only with the original four labels. Entry 4 showed that accuracy depends heavily on wording, so calibration may not hold for options worded differently. This matters because callers choose the wording.
+- Every article had exactly four options. The contract allows up to 32, and calibration at other option counts is untested.
+- ECE can hide bad behaviour in small bins: before scaling, the 0.8–0.9 bin's 17-point gap contributed only 0.008 to the ECE, yet a threshold of 0.8 relies on exactly that range. Per-bin results should be read alongside it.
+- One parameter can't fix errors in opposite directions, which is why the top bin and the middle range are still off in different ways.
