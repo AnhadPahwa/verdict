@@ -5,6 +5,8 @@ import torch
 
 from transformers import AutoTokenizer,AutoModelForSequenceClassification
 
+from starlette.concurrency import run_in_threadpool
+
 import json
 import time
 import os
@@ -133,7 +135,7 @@ async def decide(request: Request):
     
     start = time.perf_counter()
 
-    probs = predict(data["input"], texts)
+    probs = await run_in_threadpool(predict, data["input"], texts)
     probabilities = dict(zip(keys, probs))
     answer = max(keys, key=lambda k: probabilities[k])
 
