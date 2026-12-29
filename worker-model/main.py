@@ -1,12 +1,91 @@
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 import json
+import time
+
+MAX_INPUT_BYTES = 8192
+
+
+class Invalid(Exception):
+    pass
 
 def error(status: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": message})
 
 def reject_constant(name):
     raise ValueError(f"{name} is not valid JSON")
+
+def is_int(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+def check_unique_non_empty(items, what):
+    if not isinstance(items, list):
+        raise Invalid(f"{what}s must be a list")
+    seen = set()
+    for item in items:
+        if not isinstance(item, str) or not item:
+            raise Invalid(f"each {what} must be a non-empty string")
+        if item in seen:
+            raise Invalid(f'duplicate {what}: "{item}"')
+        seen.add(item)
+
+def validate(data) -> tuple[str, list[str], list[str]]:
+    """Return (question_type, keys, texts) or raise Invalid(message)."""
+    if not isinstance(data, dict):
+        raise Invalid("body must be a JSON object")
+
+    text = data.get("input")
+    if not isinstance(text, str):
+        raise Invalid("input must be a string")
+    n = len(text.encode("utf-8"))
+    if not 1 <= n <= MAX_INPUT_BYTES:
+        raise Invalid(f"input must be 1-{MAX_INPUT_BYTES} bytes, got {n}")
+
+    question = data.get("question")
+    if not isinstance(question, dict):
+        raise Invalid("question must be an object")
+    qtype = question.get("type")
+
+    # --- yes_no ---
+    if qtype == "yes_no":
+        return qtype, ["yes", "no"], ["yes", "no"]
+
+    # --- choice ---
+    if qtype == "choice":
+        options = question.get("options")
+        check_unique_non_empty(options, "option")
+        if not 2 <= len(options) <= 32:
+            raise Invalid(f"choice needs 2-32 options, got {len(options)}")
+        return qtype, options, options
+
+    # --- score ---
+    if qtype == "score":
+        lo, hi = question.get("min"), question.get("max")
+        if not (is_int(hi) and is_int(lo)):
+            raise Invalid(f"min and max must be integers, got min {lo}, max {hi}")
+        if not (-128 <= lo <= 127 and -128 <= hi <= 127):
+            raise Invalid(f"min and max must be between -128 and 127, got min {lo}, max {hi}")
+        if hi <= lo:
+            raise Invalid(f"min must be less than max, got min {lo}, max {hi}")
+        if hi - lo > 10:
+            raise Invalid(f"score range must be at most 11 points, got {hi - lo + 1}")
+        keys = [str(i) for i in range(lo, hi + 1)]
+        labels = question.get("labels")
+        if labels is None:
+            texts = keys
+        else:
+            check_unique_non_empty(labels, "label")
+            if len(labels) != len(keys):
+                raise Invalid(f"labels must have {len(keys)} entries, got {len(labels)}")
+            texts = labels
+        return qtype, keys, texts
+
+    raise Invalid("question.type must be choice, yes_no or score")
+
+def predict(text: str, texts: list[str]) -> list[float]:
+    """One probability per option text, in the same order."""
+    n = len(texts)
+    return [1 / n] * n
 
 app = FastAPI()
 
@@ -21,4 +100,25 @@ async def decide(request: Request):
         data = json.loads(body, parse_constant=reject_constant)
     except ValueError:
         return error(400, "body is not valid JSON")
-    return {"ok": True}
+    try:
+        qtype, keys, texts = validate(data)
+    except Invalid as e:
+        return error(422, str(e))
+    
+    start = time.perf_counter()
+
+    probs = predict(data["input"], texts)
+    probabilities = dict(zip(keys, probs))
+    answer = max(keys, key=lambda k: probabilities[k])
+
+    response = {
+        "type": qtype,
+        "probabilities": probabilities,
+        "answer": answer,
+        "model": "verdict-v0",
+    }
+    if qtype == "score":
+        response["expected"] = sum(int(k) * p for k, p in probabilities.items())
+
+    response["latency_ms"] = (time.perf_counter() - start) * 1000
+    return response
