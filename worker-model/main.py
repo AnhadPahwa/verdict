@@ -1,10 +1,29 @@
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+
+import torch
+
+from transformers import AutoTokenizer,AutoModelForSequenceClassification
+
 import json
 import time
+import os
+from pathlib import Path
 
 MAX_INPUT_BYTES = 8192
 
+DEFAULT_MODEL_DIR = Path(__file__).resolve().parent.parent / "training" / "checkpoints" / "v0"
+MODEL_DIR = Path(os.environ.get("MODEL_DIR", DEFAULT_MODEL_DIR))
+
+device = os.environ.get("DEVICE", "cpu")
+tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR)
+model = AutoModelForSequenceClassification.from_pretrained(MODEL_DIR).to(device)
+model.eval()
+
+with open(f"{MODEL_DIR}/calibration.json") as f:
+    TEMPERATURE = json.load(f)["temperature"]
+
+print(f"worker: model {MODEL_DIR}, device {device}, T={TEMPERATURE}", flush=True)
 
 class Invalid(Exception):
     pass
@@ -83,9 +102,16 @@ def validate(data) -> tuple[str, list[str], list[str]]:
     raise Invalid("question.type must be choice, yes_no or score")
 
 def predict(text: str, texts: list[str]) -> list[float]:
-    """One probability per option text, in the same order."""
     n = len(texts)
-    return [1 / n] * n
+    batch = tokenizer(
+        [text] * n,
+        texts,
+        padding=True, truncation=True, max_length=128, return_tensors="pt",
+    ).to(device)
+    with torch.inference_mode():
+        logits = model(**batch).logits.squeeze(-1)
+    probs = torch.softmax(logits / TEMPERATURE, dim=0)
+    return probs.tolist()
 
 app = FastAPI()
 
