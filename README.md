@@ -2,7 +2,7 @@
 
 Rust serving platform for a from-scratch, calibrated decision model, built and measured in stages to explore system design trade-offs.
 
-> **Status:** M1 complete (Rust gateway + fake worker, benchmarked). Decision model v0 trained, evaluated and calibrated: 88.5% test accuracy on AG News, calibration error cut from 0.065 to 0.022. Next: the Python worker that serves v0 behind `/decide`.
+> **Status:** M1 complete (Rust gateway + fake worker, benchmarked). Decision model v0 trained, evaluated, calibrated and served: 88.5% test accuracy on AG News, calibration error cut from 0.065 to 0.022, and a Python worker that passes all 46 contract tests through the gateway. Next: benchmark the real model against the fake worker.
 
 ## What it is
 
@@ -40,8 +40,8 @@ Workers are interchangeable behind the `/decide` contract:
 
 | Stage | Worker implementation |
 | --- | --- |
-| Now | Fake worker — simulates single-pass latency that scales with input length and option count |
-| Next | Decision model v0 — MiniLM-L6 cross-encoder fine-tuned in PyTorch (trained and calibrated), served by a Python worker |
+| Now | Fake worker (Rust) — simulates single-pass latency that scales with input length and option count |
+| Now | Decision model v0 (Python, `worker-model/`) — MiniLM-L6 cross-encoder fine-tuned in PyTorch, temperature-calibrated, served on CPU |
 | Later | From-scratch transformer with a decision head, behind the same contract |
 
 ## The `/decide` contract (v1)
@@ -183,14 +183,15 @@ A pretrained encoder (MiniLM-L6) fine-tuned as a cross-encoder in PyTorch: each 
 - [x] Fine-tuning loop in PyTorch
 - [x] Offline evaluation: held-out accuracy against a trivial baseline, plus a label-wording study
 - [x] Calibration: reliability diagram, expected calibration error, temperature scaling, and whether it transfers to reworded options
-- [ ] Python worker behind `/decide`; all contract tests passing
+- [x] Python worker behind `/decide`; all 46 contract tests passing directly and through the gateway, and a parity check against offline scoring
 - [ ] M1 benchmark re-run: fake worker vs real model through the same gateway
 - [ ] Add question–passage relevance data (Yes/No) and retrain
 
 Known v0 limitations:
 - Accuracy depends heavily on how options are worded: renaming the four labels drops test accuracy from 88.5% to 67.0%.
 - The fitted temperature only helps for the trained wording; for the renamed options it made calibration worse (ECE 0.048 → 0.123). See [DESIGN entry 5](docs/DESIGN.md).
-- `score` questions without `labels` give the model no text to score.
+- `score` questions without `labels` give the model no text to score: probabilities come out near uniform.
+- Inputs are truncated to 128 tokens (about the first 100 words), the length used in training; the rest of a longer input is ignored.
 
 ### Phase 3 — Cloud
 - [ ] **M7** Single-VM deployment
@@ -215,6 +216,7 @@ Filled in as each milestone completes. No numbers appear here until they've been
 | v0 Calibration | Expected calibration error, test set | 0.0646 uncalibrated → 0.0224 with temperature scaling (T = 1.6, fitted on validation); accuracy unchanged. [Reliability diagram](training/results/reliability_v0.png) |
 | M2 Cache | p50 at 0% / 50% / 90% hit rate | — |
 | M3 Failure | Error rate and recovery time when a worker dies | — |
+| v0 Worker | Single worker on CPU, `choice_short` through the gateway (10 s runs) | 115 req/s, p50 8 ms at 1 client; 127 req/s, p50 121 ms, p99 184 ms at 16 clients. Throughput is CPU-bound, so extra clients mostly queue. Full benchmark to follow |
 | M4 Batching | Throughput vs p99 across batch wait times | — |
 | M5 Rate limiting | p99 for normal traffic under overload | — |
 | M7–M8 Cloud | Local vs single-VM vs multi-machine | — |
@@ -250,6 +252,20 @@ uv run python calibration.py   # ECE, temperature fit, reliability diagram
 
 Checkpoints are not committed; `train.py` recreates them.
 
+### Serving v0
+
+Needs the checkpoint from `train.py` and `calibration.json` from `calibration.py`.
+
+```bash
+uv run --project worker-model uvicorn main:app --app-dir worker-model --port 9002   # terminal 1
+WORKER_URL=http://127.0.0.1:9002 ./target/release/gateway                          # terminal 2
+
+bash bench/contract_test.sh http://127.0.0.1:8080             # 46 contract checks
+cd training && uv run python ../bench/worker_parity.py        # worker vs offline scoring
+```
+
+Worker settings: `MODEL_DIR` (default `training/checkpoints/v0`) and `DEVICE` (default `cpu`; `mps` is faster for large requests but slow on each new input shape).
+
 A Docker Compose setup arrives with M6.
 
 ## Repository layout
@@ -261,19 +277,14 @@ gateway/        Rust gateway: routing, cache, rate limiting, batching
 worker-fake/    Rust fake worker implementing /decide
 bench/          Contract tests, load-test scripts and results
 training/       Python: data preparation, fine-tuning, evaluation, calibration
-docs/           Design doc and diagrams
-```
-
-Added when the relevant milestone starts:
-
-```
 worker-model/   Python worker serving the trained model behind /decide (v0)
+docs/           Design doc and diagrams
 ```
 
 ## Tech stack
 
 - **Rust** — gateway and fake worker (`tokio`, `axum`)
-- **Python** — model training and serving (PyTorch, Hugging Face `transformers` and `datasets`)
+- **Python** — model training (PyTorch, Hugging Face `transformers` and `datasets`) and serving (FastAPI, uvicorn)
 - **Docker Compose** — local multi-service setup
 - **AWS** — cloud deployment
 
